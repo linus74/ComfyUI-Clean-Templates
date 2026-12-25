@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ComfyUI Clean Templates - Interactive Filter Toolbar v4.2
+   ComfyUI Clean Templates - Interactive Filter Toolbar v4.3
    ========================================================================== */
 
 /* Main custom toolbar container */
@@ -56,15 +56,11 @@
   height: 15px;
 }
 
-.ct-tag-crown {
-  color: #f59e0b;
-}
-
-.ct-tag-partner {
+.ct-tag-api {
   color: #38bdf8;
 }
 
-.ct-tag-free {
+.ct-tag-local {
   color: #10b981;
 }
 

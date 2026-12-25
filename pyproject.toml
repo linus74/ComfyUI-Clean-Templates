@@ -1,0 +1,12 @@
+[project]
+name = "comfyui-clean-templates"
+description = "Filters and sorts the ComfyUI Workflow Templates library: local or partner/API workflows, model families, model size and date."
+version = "4.3.0"
+license = { file = "LICENSE" }
+
+[project.urls]
+Repository = "https://github.com/linus74/ComfyUI-Clean-Templates"
+
+[tool.comfy]
+PublisherId = "linus74"
+DisplayName = "ComfyUI Clean Templates"

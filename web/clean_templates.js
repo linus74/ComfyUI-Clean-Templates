@@ -2,12 +2,10 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 /**
- * ComfyUI Clean Templates Extension - Store-Level Reactive Architecture v4.2
- * - Robust Pinia store discovery via Vue App root (#vue-app.__vue_app__) & component tree
- * - Explicit "🔍 Applica filtri" button + real-time change triggers
- * - Category Checkboxes in OR: ComfyUI Workflow (crown), Partner (logo), Free (local)
- * - Minimum 1 category checkbox active at all times
- * - Concat with Models filter in AND (OR among selected models/families)
+ * ComfyUI Clean Templates Extension - Store-Level Reactive Architecture v4.3
+ * - Filters the template index before it reaches the Pinia store
+ * - Category checkboxes in OR: Local, Partner / API (at least one always active)
+ * - Combined in AND with the Models filter (OR among models/families) and the size limit
  * - Predefined Model Families (Flux, Wan, MiniMax, Qwen, SDXL, etc.) matching all sub-variants
  * - Native Vue Lazy Pagination & infinite scroll preserved intact (zero DOM hiding, zero flickering)
  * - Accurate counter: displayed matching templates of total templates
@@ -21,12 +19,14 @@ const STORAGE_KEY = "comfyui_clean_templates_prefs_v4";
 // ---------------------------------------------------------------------------
 const I18N = {
   en: {
-    comfyWorkflow: "👑 ComfyUI Workflow",
-    comfyTooltip: "Show ComfyUI Cloud & API workflows",
-    partner: "🤝 Partner",
-    partnerTooltip: "Show official partner workflows",
-    free: "✓ Free",
-    freeTooltip: "Show local and offline open-source workflows",
+    local: "💻 Local",
+    localTooltip: "Workflows that run on your computer with open models",
+    api: "☁️ Partner / API",
+    apiTooltip: "Workflows that call paid partner or cloud services",
+    sizeLabel: "Size:",
+    sizeAny: "Any",
+    sizeUpTo: (gb) => `Up to ${gb} GB`,
+    sizeTooltip: "Total size of the models a workflow needs to download",
     sortLabel: "Sort:",
     sortNewest: "📅 Date (Newest)",
     sortAlphabetical: "🔤 Alphabetical (A-Z)",
@@ -35,20 +35,21 @@ const I18N = {
     allModels: "All models",
     modelsSelected: (count) => `Models (${count} selected)`,
     searchModelPlaceholder: "Search model or family...",
-    selectAll: "All",
-    deselectAll: "Deselect",
+    clearModels: "Clear selection",
     closeBtn: "Close",
     mainFamiliesHeader: "🔥 Main Families",
     allModelTagsHeader: "🏷️ All Model Tags",
     resultsCount: (count, total) => `Showing: ${count} of ${total} total templates`,
   },
   it: {
-    comfyWorkflow: "👑 ComfyUI Workflow",
-    comfyTooltip: "Mostra workflow ComfyUI Cloud e API",
-    partner: "🤝 Partner",
-    partnerTooltip: "Mostra workflow dei partner ufficiali",
-    free: "✓ Free",
-    freeTooltip: "Mostra workflow locali e offline",
+    local: "💻 Locali",
+    localTooltip: "Workflow eseguiti sul tuo computer con modelli open",
+    api: "☁️ Partner / API",
+    apiTooltip: "Workflow che usano servizi a pagamento di partner o cloud",
+    sizeLabel: "Dimensione:",
+    sizeAny: "Qualsiasi",
+    sizeUpTo: (gb) => `Fino a ${gb} GB`,
+    sizeTooltip: "Peso totale dei modelli che il workflow deve scaricare",
     sortLabel: "Ordina:",
     sortNewest: "📅 Data (più recenti)",
     sortAlphabetical: "🔤 Alfabetico (A-Z)",
@@ -57,8 +58,7 @@ const I18N = {
     allModels: "Tutti i modelli",
     modelsSelected: (count) => `Modelli (${count} selezionati)`,
     searchModelPlaceholder: "Cerca modello o famiglia...",
-    selectAll: "Tutti",
-    deselectAll: "Deseleziona",
+    clearModels: "Azzera selezione",
     closeBtn: "Chiudi",
     mainFamiliesHeader: "🔥 Famiglie Principali",
     allModelTagsHeader: "🏷️ Tutti i Tag Modello",
@@ -96,10 +96,11 @@ try {
 
 // ---------------------------------------------------------------------------
 // Model Families Definition (Clean grouping for matching all variants)
+// Keywords match at the start of a word; "wholeWord" also requires the word to end there.
 // ---------------------------------------------------------------------------
 const MODEL_FAMILIES = [
   { id: "family:flux", label: "Flux (All)", keywords: ["flux"] },
-  { id: "family:wan", label: "Wan Video (All)", keywords: ["wan"] },
+  { id: "family:wan", label: "Wan Video (All)", keywords: ["wan", "happywan"] },
   { id: "family:minimax", label: "MiniMax (All)", keywords: ["minimax"] },
   { id: "family:qwen", label: "Qwen (All)", keywords: ["qwen"] },
   { id: "family:sdxl", label: "SDXL", keywords: ["sdxl"] },
@@ -107,6 +108,11 @@ const MODEL_FAMILIES = [
   { id: "family:sd3", label: "SD 3 / 3.5", keywords: ["sd3", "sd 3"] },
   { id: "family:hunyuan", label: "Hunyuan (All)", keywords: ["hunyuan"] },
   { id: "family:ltx", label: "LTX Video", keywords: ["ltx"] },
+  { id: "family:zimage", label: "Z-Image", keywords: ["z-image", "z_image", "z image"] },
+  { id: "family:krea", label: "Krea", keywords: ["krea"] },
+  { id: "family:hidream", label: "HiDream", keywords: ["hidream"] },
+  { id: "family:moss_image", label: "MOSS-Image", keywords: ["moss-image", "moss_image", "moss image"] },
+  { id: "family:ace", label: "ACE-Step / ACE Music", keywords: ["ace-step", "ace step", "ace_step", "ace music", "ace_music"] },
   { id: "family:kling", label: "Kling", keywords: ["kling"] },
   { id: "family:recraft", label: "Recraft", keywords: ["recraft"] },
   { id: "family:luma", label: "Luma", keywords: ["luma"] },
@@ -118,39 +124,39 @@ const MODEL_FAMILIES = [
   { id: "family:gemini", label: "Google / Gemini", keywords: ["gemini", "google"] },
   { id: "family:openai", label: "OpenAI / GPT", keywords: ["openai", "chatgpt", "gpt"] },
   { id: "family:seedance", label: "Seedance / Seedream", keywords: ["seedance", "seedream"] },
-  { id: "family:anima", label: "Anima", keywords: ["anima"] },
+  { id: "family:anima", label: "Anima", keywords: ["anima"], wholeWord: true },
   { id: "family:birefnet", label: "BiRefNet", keywords: ["birefnet"] },
   { id: "family:depth_anything", label: "Depth Anything", keywords: ["depth anything"] },
   { id: "family:upscale", label: "Real-ESRGAN / Upscale", keywords: ["esrgan", "upscale"] },
 ];
 
+for (const fam of MODEL_FAMILIES) {
+  const words = fam.keywords.map((kw) => kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  fam.pattern = new RegExp(`(?<![a-z0-9])(?:${words})${fam.wholeWord ? "(?![a-z])" : ""}`, "i");
+}
+
+const SIZE_LIMITS_GB = [10, 20, 40];
+
 // Raw categories cache & metadata
-let originalRawCategories = null;
 const allUniqueRawTemplatesMap = new Map();
 const allUniqueModelTags = new Set();
-let currentMatchingCount = 0;
 
 // Preferences management
 function loadPreferences() {
+  const prefs = { showApi: false, showLocal: true, sortBy: "newest", maxSizeGb: 0, selectedModels: [] };
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (!parsed.showComfy && !parsed.showPartner && !parsed.showFree) {
-        parsed.showFree = true;
-      }
-      return parsed;
+    const { showComfy, showPartner, showFree, ...saved } = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
+    // Up to v4.2 there were three categories, with Partner a subset of ComfyUI Workflow
+    if (showFree !== undefined) {
+      prefs.showLocal = showFree;
+      prefs.showApi = Boolean(showComfy || showPartner);
     }
+    Object.assign(prefs, saved);
+    if (!prefs.showApi && !prefs.showLocal) prefs.showLocal = true;
   } catch (e) {
     // Ignore parse error
   }
-  return {
-    showComfy: false,
-    showPartner: false,
-    showFree: true,
-    sortBy: "newest",
-    selectedModels: [],
-  };
+  return prefs;
 }
 
 let userPrefs = loadPreferences();
@@ -166,7 +172,7 @@ function savePreferences() {
 // ---------------------------------------------------------------------------
 // Classification & Matching Helpers
 // ---------------------------------------------------------------------------
-function isCrownTemplate(item) {
+function isApiTemplate(item) {
   return (
     item.openSource === false ||
     (Array.isArray(item.tags) && item.tags.some((t) => String(t).toLowerCase() === "api")) ||
@@ -174,34 +180,24 @@ function isCrownTemplate(item) {
   );
 }
 
-function isPartnerTemplate(item) {
-  return Array.isArray(item.logos) && item.logos.length > 0;
-}
-
-function isFreeTemplate(item) {
-  return !isCrownTemplate(item);
+function itemFitsSize(item, maxSizeGb) {
+  if (!maxSizeGb) return true;
+  // API workflows often omit the size because nothing is downloaded
+  const size = item.size ?? (isApiTemplate(item) ? 0 : Infinity);
+  return size <= maxSizeGb * 1024 ** 3;
 }
 
 function getSearchableItemText(item) {
   const models = Array.isArray(item.models) ? item.models.join(" ") : "";
   const tags = Array.isArray(item.tags) ? item.tags.join(" ") : "";
-  return `${item.name || ""} ${item.title || ""} ${models} ${tags}`.toLowerCase();
+  return `${item.name || ""} ${item.title || ""} ${models} ${tags}`;
 }
 
 function itemMatchesModelId(item, modelId) {
-  const text = getSearchableItemText(item);
-  if (modelId.startsWith("family:")) {
-    const fam = MODEL_FAMILIES.find((f) => f.id === modelId);
-    if (fam) {
-      return fam.keywords.some((kw) => text.includes(kw.toLowerCase()));
-    }
-  }
-  // Single tag matching
+  const family = MODEL_FAMILIES.find((f) => f.id === modelId);
+  if (family) return family.pattern.test(getSearchableItemText(item));
   const lowerId = modelId.toLowerCase();
-  if (Array.isArray(item.models) && item.models.some((m) => m.toLowerCase() === lowerId)) {
-    return true;
-  }
-  return text.includes(lowerId);
+  return Array.isArray(item.models) && item.models.some((m) => String(m).trim().toLowerCase() === lowerId);
 }
 
 function itemMatchesSelectedModels(item, selectedModels) {
@@ -235,40 +231,19 @@ function initMetadata(categories) {
 function getFilteredAndSortedCategories(rawCategories) {
   if (!Array.isArray(rawCategories)) return rawCategories;
 
-  const showComfy = userPrefs.showComfy;
-  const showPartner = userPrefs.showPartner;
-  const showFree = userPrefs.showFree;
   const sortBy = userPrefs.sortBy;
   const selectedModels = userPrefs.selectedModels || [];
-
-  const matchingNames = new Set();
 
   const filtered = rawCategories.map((cat) => {
     const originalTemplates = cat.templates || [];
 
     const matchingTemplates = originalTemplates.filter((item) => {
-      const hasCrown = isCrownTemplate(item);
-      const hasPartner = isPartnerTemplate(item);
-      const isFree = isFreeTemplate(item);
-
-      // 1. OR Logic across the 3 categories
-      let categoryMatch = false;
-      if (showComfy && hasCrown) categoryMatch = true;
-      if (showPartner && hasPartner) categoryMatch = true;
-      if (showFree && isFree) categoryMatch = true;
-
-      if (!categoryMatch) return false;
-
-      // 2. AND Logic with Model filter
-      if (!itemMatchesSelectedModels(item, selectedModels)) {
-        return false;
-      }
-
-      if (item.name) matchingNames.add(item.name);
+      if (!(isApiTemplate(item) ? userPrefs.showApi : userPrefs.showLocal)) return false;
+      if (!itemFitsSize(item, userPrefs.maxSizeGb)) return false;
+      if (!itemMatchesSelectedModels(item, selectedModels)) return false;
       return true;
     });
 
-    // 3. Sorting
     const sorted = [...matchingTemplates];
     if (sortBy === "newest") {
       sorted.sort((a, b) => {
@@ -292,73 +267,57 @@ function getFilteredAndSortedCategories(rawCategories) {
     };
   });
 
-  currentMatchingCount = matchingNames.size;
   return filtered;
 }
 
 // ---------------------------------------------------------------------------
-// Safe Direct Fetch of /templates/index.json (bypasses 404 recursion on index.it.json)
+// API Hook: filters the template index before it reaches the Vue store
 // ---------------------------------------------------------------------------
-async function fetchRawCategories() {
-  if (originalRawCategories && originalRawCategories.length > 0) {
-    return originalRawCategories;
-  }
-  try {
-    const res = await fetch("/templates/index.json");
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data) && data.length > 0) {
-        originalRawCategories = JSON.parse(JSON.stringify(data));
-        initMetadata(originalRawCategories);
-        updateModelDropdownItems();
-        return originalRawCategories;
-      }
-    }
-  } catch (err) {
-    console.warn(`[${EXTENSION_NAME}] Direct fetch of index.json failed:`, err);
-  }
-  return null;
-}
+const rawCategoriesByLocale = new Map();
 
-// Hook api.getCoreWorkflowTemplates across all possible references
-let originalGetCore = null;
+function processCategories(locale, categories) {
+  if (!Array.isArray(categories) || categories.length === 0) return categories;
+  rawCategoriesByLocale.set(locale, categories);
+  initMetadata(categories);
+  updateModelDropdownItems();
+  return getFilteredAndSortedCategories(categories);
+}
 
 function hookApi() {
   const targetApi = window.comfyAPI?.api?.api || api;
-  const ComfyApiProto = window.comfyAPI?.api?.ComfyApi?.prototype;
 
-  if (targetApi && typeof targetApi.getCoreWorkflowTemplates === "function" && !originalGetCore) {
-    originalGetCore = targetApi.getCoreWorkflowTemplates.bind(targetApi);
+  // With the online catalog active, the server filters and pages templates itself and
+  // the hook below is never reached. Opt out so the dialog uses the installed library.
+  if (typeof targetApi?.getServerFeature === "function") {
+    const originalFeature = targetApi.getServerFeature.bind(targetApi);
+    targetApi.getServerFeature = (name, ...rest) =>
+      name === "template_catalog" ? false : originalFeature(name, ...rest);
   }
 
-  const hookFn = async function (locale) {
-    let raw = await fetchRawCategories();
-    if (!raw && typeof originalGetCore === "function") {
-      try {
-        const fetched = await originalGetCore("en");
-        if (Array.isArray(fetched) && fetched.length > 0) {
-          originalRawCategories = JSON.parse(JSON.stringify(fetched));
-          initMetadata(originalRawCategories);
-          raw = originalRawCategories;
-        }
-      } catch (err) {
-        console.error(`[${EXTENSION_NAME}] Fallback fetch failed:`, err);
-      }
-    }
-    return getFilteredAndSortedCategories(raw || []);
-  };
-
-  if (targetApi) {
-    targetApi.getCoreWorkflowTemplates = hookFn;
-  }
-  if (ComfyApiProto) {
-    ComfyApiProto.getCoreWorkflowTemplates = hookFn;
+  // Recent frontends load templates through fetchCoreWorkflowTemplates(), which
+  // returns { ok, templates }. getCoreWorkflowTemplates() is only a wrapper around
+  // it there, so exactly one of the two must be hooked.
+  if (typeof targetApi?.fetchCoreWorkflowTemplates === "function") {
+    const original = targetApi.fetchCoreWorkflowTemplates.bind(targetApi);
+    targetApi.fetchCoreWorkflowTemplates = async (locale) => {
+      const cached = rawCategoriesByLocale.get(locale);
+      if (cached) return { ok: true, templates: getFilteredAndSortedCategories(cached) };
+      const result = await original(locale);
+      return result?.ok ? { ...result, templates: processCategories(locale, result.templates) } : result;
+    };
+  } else if (typeof targetApi?.getCoreWorkflowTemplates === "function") {
+    const original = targetApi.getCoreWorkflowTemplates.bind(targetApi);
+    targetApi.getCoreWorkflowTemplates = async (locale) => {
+      const cached = rawCategoriesByLocale.get(locale);
+      if (cached) return getFilteredAndSortedCategories(cached);
+      return processCategories(locale, await original(locale));
+    };
+  } else {
+    console.warn(`[${EXTENSION_NAME}] No supported template API found: filters are disabled on this ComfyUI version.`);
   }
 }
 
-// Initialize hook and pre-fetch raw categories immediately
 hookApi();
-fetchRawCategories();
 
 // ---------------------------------------------------------------------------
 // Pinia Store & Vue App Discovery (Multi-method: Root, provides, component tree)
@@ -426,132 +385,74 @@ function getPinia() {
   return null;
 }
 
-function findDialogComponent(vnode) {
-  if (!vnode) return null;
-  const comp = vnode.component;
-  if (comp) {
-    const name = comp.type?.__name || comp.type?.name;
-    if (name === "WorkflowTemplateSelectorDialog") return comp;
-    if (comp.setupState && typeof comp.setupState.filterTemplatesByCategory === "function") return comp;
-    if (comp.subTree) {
-      const found = findDialogComponent(comp.subTree);
-      if (found) return found;
-    }
-  }
-  if (Array.isArray(vnode.dynamicChildren)) {
-    for (const child of vnode.dynamicChildren) {
-      if (child && typeof child === "object") {
-        const found = findDialogComponent(child);
-        if (found) return found;
-      }
-    }
-  }
-  if (Array.isArray(vnode.children)) {
-    for (const child of vnode.children) {
-      if (child && typeof child === "object") {
-        const found = findDialogComponent(child);
-        if (found) return found;
-      }
-    }
+function getWorkflowTemplatesStore() {
+  return getPinia()?._s?.get?.("workflowTemplates") ?? null;
+}
+
+// Finds the dialog's own sort handler by walking the rendered vnode tree. Prop names
+// survive minification, unlike the component's internal variables.
+function findNativeSortHandler() {
+  const stack = [document.getElementById("vue-app")?._vnode];
+  while (stack.length > 0) {
+    const vnode = stack.pop();
+    if (!vnode || typeof vnode !== "object") continue;
+    const handler = vnode.component && vnode.props?.["onUpdate:sortSelection"];
+    if (typeof handler === "function") return handler;
+    if (vnode.component?.subTree) stack.push(vnode.component.subTree);
+    if (vnode.suspense?.activeBranch) stack.push(vnode.suspense.activeBranch);
+    if (Array.isArray(vnode.children)) stack.push(...vnode.children);
   }
   return null;
 }
 
-function getWorkflowTemplatesStore() {
-  const pinia = getPinia();
-  if (pinia?._s?.get?.("workflowTemplates")) {
-    return pinia._s.get("workflowTemplates");
+// The dialog re-sorts templates itself: the setting covers the next time it opens,
+// the handler covers the one already open.
+function applyNativeSort() {
+  try {
+    app.ui?.settings?.setSettingValue?.("Comfy.Templates.SortBy", userPrefs.sortBy);
+    findNativeSortHandler()?.(userPrefs.sortBy);
+  } catch (err) {
+    console.warn(`[${EXTENSION_NAME}] Could not apply sort order:`, err);
   }
-
-  // Fallback: Check dialog component setupState
-  const root = document.getElementById("vue-app") || document.querySelector("#vue-app");
-  const vueApp = root?.__vue_app__;
-  if (vueApp?._instance?.subTree) {
-    const comp = findDialogComponent(vueApp._instance.subTree);
-    if (comp?.setupState?.i && typeof comp.setupState.i.loadWorkflowTemplates === "function") {
-      return comp.setupState.i;
-    }
-  }
-
-  return null;
 }
 
 async function reloadWorkflowTemplatesStore() {
   savePreferences();
   updateModelDropdownButtonText();
 
-  // Re-verify API hook
-  hookApi();
-
   const store = getWorkflowTemplatesStore();
-  const root = document.getElementById("vue-app") || document.querySelector("#vue-app");
-  const vueApp = root?.__vue_app__;
-  const comp = vueApp?._instance?.subTree ? findDialogComponent(vueApp._instance.subTree) : null;
-
-  if (store) {
-    try {
-      // In Pinia reactive unwrapping, setting store.isLoaded = false sets the underlying ref i.value = false!
-      store.isLoaded = false;
-      if (store.$state && store.$state.isLoaded !== undefined) {
-        store.$state.isLoaded = false;
-      }
-      if (typeof store.isLoaded === "object" && store.isLoaded !== null && "value" in store.isLoaded) {
-        store.isLoaded.value = false;
-      }
-
-      await store.loadWorkflowTemplates();
-    } catch (err) {
-      console.warn(`[${EXTENSION_NAME}] Error reloading store:`, err);
-    }
-  } else {
+  if (!store) {
     console.warn(`[${EXTENSION_NAME}] workflowTemplates store not found yet.`);
+    return;
   }
-
-  // Reset pagination and force card grid re-render if component is found
-  if (comp?.setupState) {
-    if (typeof comp.setupState.Me === "function") {
-      comp.setupState.Me();
-    }
-    if (comp.setupState.ge) {
-      comp.setupState.ge.value++;
-    }
+  try {
+    // Clearing isLoaded makes the store read the (filtered) index again
+    store.isLoaded = false;
+    await store.loadWorkflowTemplates();
+  } catch (err) {
+    console.warn(`[${EXTENSION_NAME}] Error reloading store:`, err);
   }
-
-  // Trigger search input dispatch to ensure Vue's watch and filtering re-evaluate
-  try {
-    const searchInput =
-      document.querySelector('[role="dialog"] input[type="text"]') ||
-      document.querySelector('.p-dialog input[type="text"]');
-    if (searchInput) {
-      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  } catch (_) {}
-
-  // Sync ComfyUI sort setting
-  try {
-    app.ui?.settings?.setSettingValue?.("Comfy.Templates.SortBy", userPrefs.sortBy);
-  } catch (_) {}
-
-  // Update footer results count
-  setTimeout(updateFooterResultCount, 60);
 }
 
 // ---------------------------------------------------------------------------
 // Accurate Results Counter in Dialog Footer (zero-cost, non-recursive)
 // ---------------------------------------------------------------------------
+let lastFooterText = null;
+
 function updateFooterResultCount() {
-  const footerCountEl =
-    document.querySelector('[role="dialog"] .mt-6.px-6.text-sm.text-muted') ||
-    document.querySelector(".p-dialog .mt-6.px-6.text-sm.text-muted") ||
-    document.querySelector(".mt-6.px-6.text-sm.text-muted");
+  const footerCountEl = document.querySelector('[role="dialog"] .mt-6.px-6.text-sm[class*="text-muted"]');
+  const total = allUniqueRawTemplatesMap.size;
+  if (!footerCountEl || total === 0) return;
 
-  if (!footerCountEl) return;
+  const nativeText = footerCountEl.textContent;
+  if (nativeText === lastFooterText) return;
 
-  const total = allUniqueRawTemplatesMap.size || 566;
-  const desiredText = t("resultsCount", currentMatchingCount, total);
-  if (footerCountEl.textContent !== desiredText) {
-    footerCountEl.textContent = desiredText;
-  }
+  // Native text holds "shown" and "total" in a locale-dependent order; shown is the smaller.
+  // It already accounts for search and sidebar category.
+  const numbers = nativeText.match(/\d+/g);
+  if (!numbers) return;
+  lastFooterText = t("resultsCount", Math.min(...numbers.map(Number)), total);
+  footerCountEl.textContent = lastFooterText;
 }
 
 // ---------------------------------------------------------------------------
@@ -658,23 +559,14 @@ function updateModelDropdownItems() {
   updateModelDropdownButtonText();
 }
 
-function handleCategoryCheckboxChange(checkboxEl, type) {
-  const currentActiveCount =
-    (userPrefs.showComfy ? 1 : 0) +
-    (userPrefs.showPartner ? 1 : 0) +
-    (userPrefs.showFree ? 1 : 0);
-
+function handleCategoryCheckboxChange(checkboxEl, key) {
+  userPrefs[key] = checkboxEl.checked;
   // Guard: at least 1 category checkbox must remain active
-  if (!checkboxEl.checked && currentActiveCount <= 1) {
+  if (!userPrefs.showApi && !userPrefs.showLocal) {
+    userPrefs[key] = true;
     checkboxEl.checked = true;
     return;
   }
-
-  if (type === "comfy") userPrefs.showComfy = checkboxEl.checked;
-  if (type === "partner") userPrefs.showPartner = checkboxEl.checked;
-  if (type === "free") userPrefs.showFree = checkboxEl.checked;
-
-  savePreferences();
   reloadWorkflowTemplatesStore();
 }
 
@@ -685,17 +577,13 @@ function createToolbar() {
 
   toolbar.innerHTML = `
     <div class="ct-toggle-group">
-      <label class="ct-checkbox-label" title="${t("comfyTooltip")}">
-        <input type="checkbox" id="ct-show-comfy" ${userPrefs.showComfy ? "checked" : ""} />
-        <span class="ct-tag-crown">${t("comfyWorkflow")}</span>
+      <label class="ct-checkbox-label" title="${t("localTooltip")}">
+        <input type="checkbox" id="ct-show-local" ${userPrefs.showLocal ? "checked" : ""} />
+        <span class="ct-tag-local">${t("local")}</span>
       </label>
-      <label class="ct-checkbox-label" title="${t("partnerTooltip")}">
-        <input type="checkbox" id="ct-show-partner" ${userPrefs.showPartner ? "checked" : ""} />
-        <span class="ct-tag-partner">${t("partner")}</span>
-      </label>
-      <label class="ct-checkbox-label" title="${t("freeTooltip")}">
-        <input type="checkbox" id="ct-show-free" ${userPrefs.showFree ? "checked" : ""} />
-        <span class="ct-tag-free">${t("free")}</span>
+      <label class="ct-checkbox-label" title="${t("apiTooltip")}">
+        <input type="checkbox" id="ct-show-api" ${userPrefs.showApi ? "checked" : ""} />
+        <span class="ct-tag-api">${t("api")}</span>
       </label>
     </div>
 
@@ -707,6 +595,18 @@ function createToolbar() {
         <option value="newest" ${userPrefs.sortBy === "newest" ? "selected" : ""}>${t("sortNewest")}</option>
         <option value="alphabetical" ${userPrefs.sortBy === "alphabetical" ? "selected" : ""}>${t("sortAlphabetical")}</option>
         <option value="popular" ${userPrefs.sortBy === "popular" ? "selected" : ""}>${t("sortPopular")}</option>
+      </select>
+    </div>
+
+    <div class="ct-divider"></div>
+
+    <div class="ct-control-group" title="${t("sizeTooltip")}">
+      <label for="ct-size-select">${t("sizeLabel")}</label>
+      <select id="ct-size-select" class="ct-select">
+        <option value="0">${t("sizeAny")}</option>
+        ${SIZE_LIMITS_GB.map(
+          (gb) => `<option value="${gb}" ${userPrefs.maxSizeGb === gb ? "selected" : ""}>${t("sizeUpTo", gb)}</option>`
+        ).join("")}
       </select>
     </div>
 
@@ -724,8 +624,7 @@ function createToolbar() {
             <input type="text" id="ct-model-search-input" placeholder="${t("searchModelPlaceholder")}" />
           </div>
           <div class="ct-menu-actions">
-            <button type="button" id="ct-btn-select-all" class="ct-mini-btn">${t("selectAll")}</button>
-            <button type="button" id="ct-btn-deselect-all" class="ct-mini-btn">${t("deselectAll")}</button>
+            <button type="button" id="ct-btn-clear-models" class="ct-mini-btn">${t("clearModels")}</button>
             <button type="button" id="ct-menu-apply-btn" class="ct-mini-btn ct-mini-apply">${t("closeBtn")}</button>
           </div>
           <div id="ct-model-items-list" class="ct-items-list"></div>
@@ -735,21 +634,24 @@ function createToolbar() {
   `;
 
   // Category Checkbox Listeners
-  toolbar.querySelector("#ct-show-comfy").addEventListener("change", (e) => {
-    handleCategoryCheckboxChange(e.target, "comfy");
+  toolbar.querySelector("#ct-show-local").addEventListener("change", (e) => {
+    handleCategoryCheckboxChange(e.target, "showLocal");
   });
 
-  toolbar.querySelector("#ct-show-partner").addEventListener("change", (e) => {
-    handleCategoryCheckboxChange(e.target, "partner");
+  toolbar.querySelector("#ct-show-api").addEventListener("change", (e) => {
+    handleCategoryCheckboxChange(e.target, "showApi");
   });
 
-  toolbar.querySelector("#ct-show-free").addEventListener("change", (e) => {
-    handleCategoryCheckboxChange(e.target, "free");
+  // Size Listener
+  toolbar.querySelector("#ct-size-select").addEventListener("change", (e) => {
+    userPrefs.maxSizeGb = Number(e.target.value);
+    reloadWorkflowTemplatesStore();
   });
 
   // Sort Listener
   toolbar.querySelector("#ct-sort-select").addEventListener("change", (e) => {
     userPrefs.sortBy = e.target.value;
+    applyNativeSort();
     reloadWorkflowTemplatesStore();
   });
 
@@ -765,10 +667,6 @@ function createToolbar() {
 
   dropdownMenu.addEventListener("click", (e) => {
     e.stopPropagation();
-  });
-
-  document.addEventListener("click", () => {
-    if (dropdownMenu) dropdownMenu.style.display = "none";
   });
 
   // Menu Apply Button
@@ -789,17 +687,8 @@ function createToolbar() {
     });
   });
 
-  // Quick Action Buttons
-  toolbar.querySelector("#ct-btn-select-all").addEventListener("click", () => {
+  toolbar.querySelector("#ct-btn-clear-models").addEventListener("click", () => {
     userPrefs.selectedModels = [];
-    savePreferences();
-    updateModelDropdownItems();
-    reloadWorkflowTemplatesStore();
-  });
-
-  toolbar.querySelector("#ct-btn-deselect-all").addEventListener("click", () => {
-    userPrefs.selectedModels = [];
-    savePreferences();
     updateModelDropdownItems();
     reloadWorkflowTemplatesStore();
   });
@@ -810,6 +699,11 @@ function createToolbar() {
 // ---------------------------------------------------------------------------
 // Toolbar Injection & Observer (Debounced & Non-intrusive)
 // ---------------------------------------------------------------------------
+document.addEventListener("click", () => {
+  const menu = document.getElementById("ct-model-dropdown-menu");
+  if (menu) menu.style.display = "none";
+});
+
 function checkAndInjectToolbar() {
   const filterBar = document.querySelector('[data-testid="template-filter-bar"]');
   if (!filterBar) return;
@@ -844,6 +738,7 @@ modalDetectObserver.observe(document.body, {
 app.registerExtension({
   name: EXTENSION_NAME,
   setup() {
+    applyNativeSort();
     checkAndInjectToolbar();
   },
 });

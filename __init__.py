@@ -1,6 +1,6 @@
 """
 ComfyUI Clean Templates
-Custom Web Extension to clean up workflow templates, remove paid/cloud/credit items,
+Custom Web Extension to clean up workflow templates, filter local or partner/API items,
 sort by date, and keep model filters visible.
 """
 
