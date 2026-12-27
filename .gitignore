@@ -40,3 +40,6 @@ venv.bak/
 .DS_Store
 Thumbs.db
 
+
+# Package created by `comfy node publish`
+node.zip

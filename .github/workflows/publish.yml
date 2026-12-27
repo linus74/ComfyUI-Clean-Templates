@@ -1,0 +1,59 @@
+name: Publish to Comfy Registry
+
+# Publishes a new release when the version in pyproject.toml changes on main.
+# Requires the repository secret REGISTRY_ACCESS_TOKEN (Comfy Registry API key).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [pyproject.toml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-registry
+
+jobs:
+  publish:
+    if: github.repository_owner == 'linus74' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Check whether this version is already published
+        id: check
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, tomllib, urllib.request
+
+          with open("pyproject.toml", "rb") as f:
+              project = tomllib.load(f)["project"]
+          url = f"https://api.comfy.org/nodes/{project['name']}/versions"
+          with urllib.request.urlopen(url, timeout=30) as response:
+              published = {item["version"] for item in json.load(response) or []}
+          is_new = project["version"] not in published
+          print(f"{project['name']} {project['version']}:", "new" if is_new else "already published, nothing to do")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"new={str(is_new).lower()}\n")
+          PY
+
+      - name: Check that the API key is configured
+        if: steps.check.outputs.new == 'true'
+        env:
+          TOKEN: ${{ secrets.REGISTRY_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Add the REGISTRY_ACCESS_TOKEN secret in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Publish
+        if: steps.check.outputs.new == 'true'
+        uses: Comfy-Org/publish-node-action@d2366e7abb6ab16f3bb03e3520ae25c8cf749bc9
+        with:
+          personal_access_token: ${{ secrets.REGISTRY_ACCESS_TOKEN }}
+          skip_checkout: 'true'
