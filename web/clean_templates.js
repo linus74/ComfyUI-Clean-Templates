@@ -289,28 +289,28 @@ function hookApi() {
   // With the online catalog active, the server filters and pages templates itself and
   // the hook below is never reached. Opt out so the dialog uses the installed library.
   if (typeof targetApi?.getServerFeature === "function") {
-    const originalFeature = targetApi.getServerFeature.bind(targetApi);
+    const originalFeature = targetApi.getServerFeature;
     targetApi.getServerFeature = (name, ...rest) =>
-      name === "template_catalog" ? false : originalFeature(name, ...rest);
+      name === "template_catalog" ? false : originalFeature.call(targetApi, name, ...rest);
   }
 
   // Recent frontends load templates through fetchCoreWorkflowTemplates(), which
   // returns { ok, templates }. getCoreWorkflowTemplates() is only a wrapper around
   // it there, so exactly one of the two must be hooked.
   if (typeof targetApi?.fetchCoreWorkflowTemplates === "function") {
-    const original = targetApi.fetchCoreWorkflowTemplates.bind(targetApi);
+    const original = targetApi.fetchCoreWorkflowTemplates;
     targetApi.fetchCoreWorkflowTemplates = async (locale) => {
       const cached = rawCategoriesByLocale.get(locale);
       if (cached) return { ok: true, templates: getFilteredAndSortedCategories(cached) };
-      const result = await original(locale);
+      const result = await original.call(targetApi, locale);
       return result?.ok ? { ...result, templates: processCategories(locale, result.templates) } : result;
     };
   } else if (typeof targetApi?.getCoreWorkflowTemplates === "function") {
-    const original = targetApi.getCoreWorkflowTemplates.bind(targetApi);
+    const original = targetApi.getCoreWorkflowTemplates;
     targetApi.getCoreWorkflowTemplates = async (locale) => {
       const cached = rawCategoriesByLocale.get(locale);
       if (cached) return getFilteredAndSortedCategories(cached);
-      return processCategories(locale, await original(locale));
+      return processCategories(locale, await original.call(targetApi, locale));
     };
   } else {
     console.warn(`[${EXTENSION_NAME}] No supported template API found: filters are disabled on this ComfyUI version.`);
