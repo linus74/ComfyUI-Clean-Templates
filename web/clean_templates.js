@@ -2,10 +2,11 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 /**
- * ComfyUI Clean Templates Extension - Store-Level Reactive Architecture v4.3
+ * ComfyUI Clean Templates Extension - Store-Level Reactive Architecture v4.4
  * - Filters the template index before it reaches the Pinia store
  * - Category checkboxes in OR: Local, Partner / API (at least one always active)
- * - Combined in AND with the Models filter (OR among models/families) and the size limit
+ * - Combined in AND with the Models filter (OR among models/families), the size limit,
+ *   Favorites and Ready to run (every model and node the workflow needs is installed)
  * - Predefined Model Families (Flux, Wan, MiniMax, Qwen, SDXL, etc.) matching all sub-variants
  * - Native Vue Lazy Pagination & infinite scroll preserved intact (zero DOM hiding, zero flickering)
  * - Accurate counter: displayed matching templates of total templates
@@ -39,6 +40,17 @@ const I18N = {
     closeBtn: "Close",
     mainFamiliesHeader: "🔥 Main Families",
     allModelTagsHeader: "🏷️ All Model Tags",
+    favorites: "⭐ Favorites",
+    favoritesTooltip: "Show only the templates you starred",
+    addFavorite: "Add to favorites",
+    removeFavorite: "Remove from favorites",
+    readyOnly: "✅ Ready to run",
+    readyChecking: "⏳ Checking...",
+    readyTooltip: "Show only workflows whose models and nodes are all installed. Partner / API workflows still need an account",
+    readyBadge: "✅ Ready",
+    readyBadgeTooltip: "All the models and nodes this workflow needs are installed",
+    missingBadge: (models, nodes) =>
+      `Missing ${[models && `${models} model${models > 1 ? "s" : ""}`, nodes && `${nodes} node${nodes > 1 ? "s" : ""}`].filter(Boolean).join(", ")}`,
     resultsCount: (count, total) => `Showing: ${count} of ${total} total templates`,
   },
   it: {
@@ -62,6 +74,17 @@ const I18N = {
     closeBtn: "Chiudi",
     mainFamiliesHeader: "🔥 Famiglie Principali",
     allModelTagsHeader: "🏷️ Tutti i Tag Modello",
+    favorites: "⭐ Preferiti",
+    favoritesTooltip: "Mostra solo i template con la stella",
+    addFavorite: "Aggiungi ai preferiti",
+    removeFavorite: "Togli dai preferiti",
+    readyOnly: "✅ Pronti da usare",
+    readyChecking: "⏳ Controllo...",
+    readyTooltip: "Mostra solo i workflow con tutti i modelli e i nodi già installati. Quelli Partner / API richiedono comunque un account",
+    readyBadge: "✅ Pronto",
+    readyBadgeTooltip: "Tutti i modelli e i nodi che servono sono installati",
+    missingBadge: (models, nodes) =>
+      `${models + nodes > 1 ? "Mancano" : "Manca"} ${[models && `${models} modell${models > 1 ? "i" : "o"}`, nodes && `${nodes} nod${nodes > 1 ? "i" : "o"}`].filter(Boolean).join(", ")}`,
     resultsCount: (count, total) => `Visualizzati: ${count} di ${total} template totali`,
   },
 };
@@ -143,7 +166,16 @@ const allUniqueModelTags = new Set();
 
 // Preferences management
 function loadPreferences() {
-  const prefs = { showApi: false, showLocal: true, sortBy: "newest", maxSizeGb: 0, selectedModels: [] };
+  const prefs = {
+    showApi: false,
+    showLocal: true,
+    sortBy: "newest",
+    maxSizeGb: 0,
+    selectedModels: [],
+    favorites: [],
+    favoritesOnly: false,
+    readyOnly: false,
+  };
   try {
     const { showComfy, showPartner, showFree, ...saved } = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
     // Up to v4.2 there were three categories, with Partner a subset of ComfyUI Workflow
@@ -172,12 +204,9 @@ function savePreferences() {
 // ---------------------------------------------------------------------------
 // Classification & Matching Helpers
 // ---------------------------------------------------------------------------
+// Same rule as ComfyUI's own "Runs on" filter
 function isApiTemplate(item) {
-  return (
-    item.openSource === false ||
-    (Array.isArray(item.tags) && item.tags.some((t) => String(t).toLowerCase() === "api")) ||
-    (typeof item.name === "string" && item.name.startsWith("api_"))
-  );
+  return item.openSource === false;
 }
 
 function itemFitsSize(item, maxSizeGb) {
@@ -226,6 +255,227 @@ function initMetadata(categories) {
 }
 
 // ---------------------------------------------------------------------------
+// Readiness: are the models and nodes a workflow needs installed?
+// Workflow files are read once, on demand: visible cards first, all of them only when the
+// "Ready to run" filter is used. Installed models are listed again each time the dialog opens.
+// ---------------------------------------------------------------------------
+const INACTIVE_MODES = new Set([2, 4]); // Muted and bypassed nodes
+const LEGACY_FOLDERS = { unet: "diffusion_models", clip: "text_encoders" };
+
+const requirementsByTemplate = new Map(); // name -> { models: [{ folder, file }], nodes: [type] }
+const installedByFolder = new Map(); // folder -> Set of lowercase file names
+const pendingRequirements = new Map();
+const pendingFolders = new Map();
+let readinessScanned = false;
+let readinessScanId = 0;
+
+function getApi() {
+  return window.comfyAPI?.api?.api || api;
+}
+
+function baseName(path) {
+  return String(path).split(/[\\/]/).pop().toLowerCase();
+}
+
+function extractRequirements(workflow) {
+  const subgraphs = new Map((workflow.definitions?.subgraphs || []).map((s) => [s.id, s]));
+  const models = new Map();
+  const nodes = new Set();
+  const visited = new Set();
+
+  const visit = (graph) => {
+    for (const node of graph.nodes || []) {
+      if (INACTIVE_MODES.has(node.mode)) continue;
+      const subgraph = subgraphs.get(node.type);
+      if (subgraph) {
+        if (!visited.has(node.type)) {
+          visited.add(node.type);
+          visit(subgraph);
+        }
+        continue;
+      }
+      nodes.add(node.type);
+      const declared = (node.properties?.models || []).filter((m) => m?.name && m.directory);
+      // A node can declare alternatives: only the ones selected in its widgets are needed
+      const values = new Set(Object.values(node.widgets_values || {}).filter((v) => typeof v === "string").map(baseName));
+      const selected = declared.filter((m) => values.has(baseName(m.name)));
+      for (const m of selected.length > 0 ? selected : declared) {
+        const folder = LEGACY_FOLDERS[m.directory] || m.directory;
+        models.set(`${folder}/${baseName(m.name)}`, { folder, file: m.name });
+      }
+    }
+  };
+  visit(workflow);
+  return { models: [...models.values()], nodes: [...nodes] };
+}
+
+// Runs the loader once per key even when several callers ask at the same time
+function loadOnce(pending, key, loader) {
+  if (!pending.has(key)) pending.set(key, loader().catch(() => {}).finally(() => pending.delete(key)));
+  return pending.get(key);
+}
+
+function loadInstalledFolder(folder) {
+  return loadOnce(pendingFolders, folder, async () => {
+    const response = await getApi().fetchApi(`/models/${encodeURIComponent(folder)}`);
+    if (response.ok) installedByFolder.set(folder, new Set((await response.json()).map(baseName)));
+    else if (response.status === 404) installedByFolder.set(folder, new Set());
+  });
+}
+
+async function loadRequirements(name) {
+  if (!requirementsByTemplate.has(name)) {
+    await loadOnce(pendingRequirements, name, async () => {
+      const response = await fetch(getApi().fileURL(`/templates/${encodeURIComponent(name)}.json`));
+      if (response.ok) requirementsByTemplate.set(name, extractRequirements(await response.json()));
+    });
+  }
+  const folders = new Set((requirementsByTemplate.get(name)?.models || []).map((m) => m.folder));
+  await Promise.all([...folders].filter((f) => !installedByFolder.has(f)).map(loadInstalledFolder));
+}
+
+// Returns null while unknown (not read yet, or the server could not be reached)
+function getMissing(name) {
+  const registered = window.LiteGraph?.registered_node_types;
+  const required = requirementsByTemplate.get(name);
+  if (!registered || !required || required.models.some((m) => !installedByFolder.has(m.folder))) return null;
+  return {
+    models: required.models.filter((m) => !installedByFolder.get(m.folder).has(baseName(m.file))).map((m) => m.file),
+    nodes: required.nodes.filter((type) => !registered[type]),
+  };
+}
+
+function isReady(name) {
+  const missing = getMissing(name);
+  return Boolean(missing) && missing.models.length === 0 && missing.nodes.length === 0;
+}
+
+async function loadAllRequirements(names) {
+  const queue = [...names];
+  const worker = async () => {
+    while (queue.length > 0) await loadRequirements(queue.shift());
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
+}
+
+function updateReadyLabel(isChecking) {
+  const label = document.getElementById("ct-ready-text");
+  if (label) label.textContent = t(isChecking ? "readyChecking" : "readyOnly");
+}
+
+// Reads every template of the visible groups, then applies the "Ready to run" filter
+async function scanReadiness() {
+  const scanId = ++readinessScanId;
+  updateReadyLabel(true);
+  if (allUniqueRawTemplatesMap.size === 0) return; // processCategories() starts it again
+  const names = [...allUniqueRawTemplatesMap.values()]
+    .filter((item) => (isApiTemplate(item) ? userPrefs.showApi : userPrefs.showLocal))
+    .map((item) => item.name);
+  await loadAllRequirements(names);
+  // Reloading while the first load is still running could be overwritten by its older result
+  for (let i = 0; i < 100 && !getWorkflowTemplatesStore()?.isLoaded; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (scanId !== readinessScanId) return; // A newer scan took over
+  readinessScanned = true;
+  updateReadyLabel(false);
+  await reloadWorkflowTemplatesStore();
+}
+
+// Models may have been added or removed since the dialog was last open
+async function refreshInstalledModels() {
+  await Promise.all([...installedByFolder.keys()].map(loadInstalledFolder));
+  if (userPrefs.readyOnly) await scanReadiness();
+  decorateCards();
+}
+
+// ---------------------------------------------------------------------------
+// Template Cards: favorite star and readiness badge
+// ---------------------------------------------------------------------------
+const CARD_PREFIX = "template-workflow-";
+const requestedByCards = new Set();
+
+function toggleFavorite(name) {
+  const isFavorite = userPrefs.favorites.includes(name);
+  userPrefs.favorites = isFavorite ? userPrefs.favorites.filter((n) => n !== name) : [...userPrefs.favorites, name];
+  savePreferences();
+  decorateCards();
+  if (userPrefs.favoritesOnly) reloadWorkflowTemplatesStore();
+}
+
+function createCardOverlay(name) {
+  const overlay = document.createElement("div");
+  overlay.className = "ct-card-overlay";
+  overlay.dataset.template = name;
+
+  const star = document.createElement("button");
+  star.type = "button";
+  star.className = "ct-star";
+  star.addEventListener("click", (e) => {
+    e.stopPropagation(); // The card itself opens the template
+    toggleFavorite(name);
+  });
+
+  const badge = document.createElement("span");
+  badge.className = "ct-badge";
+  badge.hidden = true;
+  overlay.append(star, badge);
+  return overlay;
+}
+
+// Runs from the MutationObserver: it must only touch the DOM when something changed
+function setIfChanged(el, key, value) {
+  if (el[key] !== value) el[key] = value;
+}
+
+function updateCardOverlay(overlay, item) {
+  const [star, badge] = overlay.children;
+  const isFavorite = userPrefs.favorites.includes(item.name);
+  setIfChanged(star, "textContent", isFavorite ? "★" : "☆");
+  setIfChanged(star, "title", t(isFavorite ? "removeFavorite" : "addFavorite"));
+  setIfChanged(star, "ariaLabel", star.title);
+  setIfChanged(star, "ariaPressed", String(isFavorite));
+
+  const missing = getMissing(item.name);
+  const missingCount = missing ? missing.models.length + missing.nodes.length : 0;
+  // Partner workflows also need an account, so they are never presented as ready
+  const isHidden = !missing || (missingCount === 0 && isApiTemplate(item));
+  setIfChanged(badge, "hidden", isHidden);
+  if (isHidden) return;
+  setIfChanged(badge, "className", missingCount > 0 ? "ct-badge ct-badge-missing" : "ct-badge");
+  setIfChanged(
+    badge,
+    "textContent",
+    missingCount > 0 ? t("missingBadge", missing.models.length, missing.nodes.length) : t("readyBadge")
+  );
+  setIfChanged(
+    badge,
+    "title",
+    missingCount > 0 ? [...missing.models, ...missing.nodes].join("\n") : t("readyBadgeTooltip")
+  );
+}
+
+function decorateCards() {
+  const toLoad = [];
+  document.querySelectorAll(`[data-testid^="${CARD_PREFIX}"]`).forEach((card) => {
+    const name = card.dataset.testid.slice(CARD_PREFIX.length);
+    const item = allUniqueRawTemplatesMap.get(name);
+    if (!item || !card.firstElementChild) return; // Not part of the core library
+    let overlay = card.querySelector(".ct-card-overlay");
+    if (overlay?.dataset.template !== name) {
+      overlay?.remove();
+      overlay = createCardOverlay(name);
+      card.firstElementChild.appendChild(overlay);
+    }
+    updateCardOverlay(overlay, item);
+    if (!requirementsByTemplate.has(name) && !requestedByCards.has(name)) toLoad.push(name);
+  });
+  if (toLoad.length === 0) return;
+  toLoad.forEach((name) => requestedByCards.add(name));
+  loadAllRequirements(toLoad).then(decorateCards);
+}
+
+// ---------------------------------------------------------------------------
 // Filtering and Sorting Engine (Applied to raw categories before Vue store)
 // ---------------------------------------------------------------------------
 function getFilteredAndSortedCategories(rawCategories) {
@@ -241,6 +491,8 @@ function getFilteredAndSortedCategories(rawCategories) {
       if (!(isApiTemplate(item) ? userPrefs.showApi : userPrefs.showLocal)) return false;
       if (!itemFitsSize(item, userPrefs.maxSizeGb)) return false;
       if (!itemMatchesSelectedModels(item, selectedModels)) return false;
+      if (userPrefs.favoritesOnly && !userPrefs.favorites.includes(item.name)) return false;
+      if (userPrefs.readyOnly && readinessScanned && !isReady(item.name)) return false;
       return true;
     });
 
@@ -280,11 +532,13 @@ function processCategories(locale, categories) {
   rawCategoriesByLocale.set(locale, categories);
   initMetadata(categories);
   updateModelDropdownItems();
+  // The dialog can open before the index arrives
+  if (userPrefs.readyOnly && document.getElementById("clean-templates-custom-toolbar")) scanReadiness();
   return getFilteredAndSortedCategories(categories);
 }
 
 function hookApi() {
-  const targetApi = window.comfyAPI?.api?.api || api;
+  const targetApi = getApi();
 
   // With the online catalog active, the server filters and pages templates itself and
   // the hook below is never reached. Opt out so the dialog uses the installed library.
@@ -568,6 +822,20 @@ function handleCategoryCheckboxChange(checkboxEl, key) {
     return;
   }
   reloadWorkflowTemplatesStore();
+  if (userPrefs.readyOnly) scanReadiness(); // The group just enabled may not be read yet
+}
+
+// The toolbar replaces these two native filters and hides their controls: a selection
+// saved earlier would keep hiding templates with no visible way to clear it.
+function clearReplacedNativeFilters() {
+  const settings = app.ui?.settings;
+  for (const id of ["Comfy.Templates.SelectedModels", "Comfy.Templates.SelectedRunsOn"]) {
+    try {
+      if (settings?.getSettingValue?.(id)?.length > 0) settings.setSettingValue(id, []);
+    } catch (err) {
+      console.warn(`[${EXTENSION_NAME}] Could not clear ${id}:`, err);
+    }
+  }
 }
 
 function createToolbar() {
@@ -584,6 +852,19 @@ function createToolbar() {
       <label class="ct-checkbox-label" title="${t("apiTooltip")}">
         <input type="checkbox" id="ct-show-api" ${userPrefs.showApi ? "checked" : ""} />
         <span class="ct-tag-api">${t("api")}</span>
+      </label>
+    </div>
+
+    <div class="ct-divider"></div>
+
+    <div class="ct-toggle-group">
+      <label class="ct-checkbox-label" title="${t("readyTooltip")}">
+        <input type="checkbox" id="ct-ready-only" ${userPrefs.readyOnly ? "checked" : ""} />
+        <span id="ct-ready-text">${t("readyOnly")}</span>
+      </label>
+      <label class="ct-checkbox-label" title="${t("favoritesTooltip")}">
+        <input type="checkbox" id="ct-favorites-only" ${userPrefs.favoritesOnly ? "checked" : ""} />
+        <span>${t("favorites")}</span>
       </label>
     </div>
 
@@ -640,6 +921,24 @@ function createToolbar() {
 
   toolbar.querySelector("#ct-show-api").addEventListener("change", (e) => {
     handleCategoryCheckboxChange(e.target, "showApi");
+  });
+
+  // Ready to run & Favorites Listeners
+  toolbar.querySelector("#ct-ready-only").addEventListener("change", (e) => {
+    userPrefs.readyOnly = e.target.checked;
+    if (userPrefs.readyOnly) {
+      savePreferences();
+      scanReadiness();
+    } else {
+      readinessScanId++; // Cancels a scan still running
+      updateReadyLabel(false);
+      reloadWorkflowTemplatesStore();
+    }
+  });
+
+  toolbar.querySelector("#ct-favorites-only").addEventListener("change", (e) => {
+    userPrefs.favoritesOnly = e.target.checked;
+    reloadWorkflowTemplatesStore();
   });
 
   // Size Listener
@@ -712,6 +1011,8 @@ function checkAndInjectToolbar() {
     const toolbar = createToolbar();
     filterBar.appendChild(toolbar);
     updateModelDropdownItems();
+    requestedByCards.clear(); // Retry the files that could not be read last time
+    refreshInstalledModels();
   }
 }
 
@@ -727,6 +1028,7 @@ const modalDetectObserver = new MutationObserver(() => {
   injectDebounceTimer = setTimeout(() => {
     injectDebounceTimer = null;
     updateFooterResultCount();
+    decorateCards();
   }, 120);
 });
 
@@ -738,6 +1040,7 @@ modalDetectObserver.observe(document.body, {
 app.registerExtension({
   name: EXTENSION_NAME,
   setup() {
+    clearReplacedNativeFilters();
     applyNativeSort();
     checkAndInjectToolbar();
   },

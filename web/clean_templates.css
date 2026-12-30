@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ComfyUI Clean Templates - Interactive Filter Toolbar v4.3
+   ComfyUI Clean Templates - Interactive Filter Toolbar v4.4
    ========================================================================== */
 
 /* Main custom toolbar container */
@@ -256,14 +256,60 @@
   color: #64748b;
 }
 
-
-
-/* Hide native clumsy filter buttons that were container-hidden */
-[data-testid="template-filter-bar"] button[class*="@[58rem]/filters:hidden"] {
-  display: none !important;
+/* Template cards: favorite star and readiness badge */
+.ct-card-overlay {
+  position: absolute;
+  left: 0.5rem;
+  bottom: 0.5rem;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
 }
 
-/* Hide native duplicate desktop dropdowns */
-[data-testid="template-filter-bar"] div[class*="@[58rem]/filters:flex"] {
+.ct-star,
+.ct-badge {
+  height: 1.5rem;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0.375rem;
+  background-color: rgba(15, 23, 42, 0.78);
+  color: #ffffff;
+}
+
+.ct-star {
+  width: 1.5rem;
+  padding: 0;
+  font-size: 1rem;
+  line-height: 1.5rem;
+  cursor: pointer;
+}
+
+.ct-star:hover,
+.ct-star:focus-visible,
+.ct-star[aria-pressed="true"] {
+  color: #facc15;
+}
+
+.ct-badge {
+  padding: 0 0.45rem;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.5rem;
+  white-space: nowrap;
+}
+
+.ct-badge[hidden] {
+  display: none;
+}
+
+.ct-badge-missing {
+  color: #fdba74;
+}
+
+/* The toolbar replaces the native Models, Runs on and Sort controls. Tasks, the second
+   one, has no equivalent here and stays visible in both the wide and the narrow layout. */
+[data-testid="template-filter-bar"] div[class*="@[58rem]/filters:flex"] > :not(:nth-child(2)),
+[data-testid="template-filter-bar"] div[class*="@[58rem]/filters:hidden"] > div > :not(:nth-child(2)) {
   display: none !important;
 }

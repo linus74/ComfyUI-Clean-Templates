@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-clean-templates"
-description = "Filters and sorts the ComfyUI Workflow Templates library: local or partner/API workflows, model families, model size and date."
-version = "4.3.2"
+description = "Filters and sorts the ComfyUI Workflow Templates library: local or partner/API workflows, model families, model size, favorites and workflows that are ready to run."
+version = "4.4.0"
 license = { file = "LICENSE" }
 
 [project.urls]
